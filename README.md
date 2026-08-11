@@ -18,19 +18,19 @@
   &nbsp;
   <img src="https://img.shields.io/badge/Streamlit-1.30-ff4b4b?style=flat-square&logo=streamlit&logoColor=white"/>
   &nbsp;
-  <img src="https://img.shields.io/badge/Ollama-local_LLM-ffb347?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Ollama-network_LLM-ffb347?style=flat-square"/>
   &nbsp;
   <img src="https://img.shields.io/badge/RAG-9_techniques-8b7bff?style=flat-square"/>
   &nbsp;
-  <img src="https://img.shields.io/badge/zero-cloud-2dd4bf?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Oracle-Autonomous_AI_Database-f80000?style=flat-square"/>
   &nbsp;
   <img src="https://img.shields.io/github/stars/SaiAkhil066/DeepSeek-RAG-Chatbot?style=flat-square&color=ffb347"/>
 </p>
 
 <h3 align="center">
-  You upload a PDF. You ask a question.<br/>
-  Cortex RAG retrieves, cross-checks, reasons, and cites — entirely on your machine.<br/>
-  <sub>No API key &nbsp;·&nbsp; No cloud upload &nbsp;·&nbsp; No subscription</sub>
+  Connect to your Oracle document corpus. Ask a question.<br/>
+  Cortex RAG retrieves, cross-checks, reasons, and cites using Oracle AI Vector Search.<br/>
+  <sub>In-database ONNX embeddings &nbsp;·&nbsp; Oracle Text &nbsp;·&nbsp; Network Ollama generation</sub>
 </h3>
 
 <br/>
@@ -77,7 +77,7 @@
 <br/>
 <b>🕸️ &nbsp; GraphRAG</b>
 <br/><br/>
-<sub>Builds a NetworkX knowledge graph over document entities. Retrieves relational context that a pure vector search would miss entirely.</sub>
+<sub>Builds a NetworkX knowledge graph over Oracle-managed document chunks. Retrieves relational context that pure vector search would miss.</sub>
 <br/><br/>
 </td>
 </tr>
@@ -140,7 +140,7 @@
 <br/>
 
 ```
-Upload (PDF / DOCX / TXT)
+Existing Oracle corpus or optional upload (PDF / DOCX / TXT / MD)
  │
  ├── Chunk documents
  │
@@ -148,7 +148,7 @@ Upload (PDF / DOCX / TXT)
                                          │
                                          ▼
                      ┌──────────────────────────────────┐
-                     │   BM25   ·   FAISS   ·   Graph   │  ← three indexes built
+                     │ Oracle Text · Vector · Graph     │  ← retrieval paths
                      └──────────────────────────────────┘
                                          │
                                    Query arrives
@@ -184,7 +184,9 @@ Upload (PDF / DOCX / TXT)
 
 **Before you begin:**
 
-- [ ] [Ollama](https://ollama.com/) installed and running
+- [ ] Network-accessible [Ollama](https://ollama.com/) with `gemma4:latest`
+- [ ] Oracle Autonomous AI Database wallet and application credentials
+- [ ] `ALL_MINILM_L12_V2` loaded in the application schema
 - [ ] Python 3.10 or higher available
 
 <br/>
@@ -208,14 +210,33 @@ pip install -r requirements.txt
 > pip install "torch==2.1.2" --index-url https://download.pytorch.org/whl/cpu
 > ```
 
-**3 &nbsp;—&nbsp; Pull models**
+**3 &nbsp;—&nbsp; Configure**
 
-```bash
-ollama pull llama3.1:8b          # LLM  (swap for any model you prefer)
-ollama pull nomic-embed-text     # Embeddings  (required)
+```dotenv
+OLLAMA_API_URL=http://10.0.1.24:11434
+MODEL=gemma4:latest
+
+ORACLE_USER=CEC
+ORACLE_PASSWORD=
+ORACLE_DSN=cecatp26ai_high
+ORACLE_WALLET_DIR=/absolute/path/to/Wallet_CECATP26AI-public
+ORACLE_WALLET_PASSWORD=
+
+ORACLE_EMBEDDING_MODEL=ALL_MINILM_L12_V2
+ORACLE_EMBEDDING_DIMENSION=384
 ```
 
-**4 &nbsp;—&nbsp; Run**
+Apply the versioned scripts in `db/` to the application schema, then run the app
+
+All `READY` documents already visible to the database connection are searchable as soon as a Streamlit session starts. Uploading is optional and adds documents to the shared Oracle corpus
+
+Verify both provider connections without starting Streamlit:
+
+```bash
+.venv/bin/python -m scripts.check_connections
+```
+
+**4 &nbsp;—&nbsp; Run directly on macOS**
 
 ```bash
 python -m streamlit run app.py
@@ -235,7 +256,7 @@ Open **http://localhost:8501**
 
 <br/>
 
-The model selector in the sidebar auto-populates from your locally installed Ollama models. Swap freely — no config change needed.
+The model selector in the sidebar auto-populates from models installed on the configured Ollama server. Swap freely without changing application code.
 
 <br/>
 
@@ -253,56 +274,6 @@ The model selector in the sidebar auto-populates from your locally installed Oll
 
 <br/>
 
-<details>
-<summary><b>🐳 &nbsp; Docker setup</b></summary>
-
-<br/>
-
-**Option A — Ollama on host (recommended)**
-
-```bash
-docker-compose build && docker-compose up
-```
-
-Ollama runs natively; the container connects via the host network.
-
-<br/>
-
-**Option B — Everything in Docker**
-
-```yaml
-version: "3.8"
-services:
-  ollama:
-    image: ghcr.io/jmorganca/ollama:latest
-    ports:
-      - "11434:11434"
-
-  cortex-rag-service:
-    build: .
-    ports:
-      - "8501:8501"
-    environment:
-      - OLLAMA_API_URL=http://ollama:11434
-      - MODEL=llama3.1:8b
-      - EMBEDDINGS_MODEL=nomic-embed-text:latest
-      - CROSS_ENCODER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
-    depends_on:
-      - ollama
-```
-
-```bash
-docker-compose up
-```
-
-</details>
-
-<br/>
-
----
-
-<br/>
-
 <h2 align="center">🔩 &nbsp; Tech Stack</h2>
 
 <br/>
@@ -310,22 +281,22 @@ docker-compose up
 <table>
 <tr>
 <td><b>UI</b></td><td>Streamlit 1.30</td>
-<td><b>LLM inference</b></td><td>Ollama (local)</td>
+<td><b>LLM inference</b></td><td>Ollama (network)</td>
 </tr>
 <tr>
-<td><b>Vector store</b></td><td>FAISS</td>
-<td><b>Sparse retrieval</b></td><td>BM25 (rank-bm25)</td>
+<td><b>Vector store</b></td><td>Oracle AI Vector Search</td>
+<td><b>Sparse retrieval</b></td><td>Oracle Text</td>
 </tr>
 <tr>
 <td><b>Knowledge graph</b></td><td>NetworkX</td>
 <td><b>Neural reranker</b></td><td>sentence-transformers CrossEncoder</td>
 </tr>
 <tr>
-<td><b>Embeddings</b></td><td>nomic-embed-text via Ollama</td>
-<td><b>RAG orchestration</b></td><td>LangChain + langchain-classic</td>
+<td><b>Embeddings</b></td><td>ALL_MINILM_L12_V2 inside Oracle</td>
+<td><b>RAG orchestration</b></td><td>Python + LangChain Core</td>
 </tr>
 <tr>
-<td><b>Document loading</b></td><td>PyMuPDF · Docx2txt · TextLoader</td>
+<td><b>Document loading</b></td><td>DBMS_VECTOR_CHAIN.UTL_TO_TEXT</td>
 <td><b>Supported files</b></td><td>PDF · DOCX · TXT · MD</td>
 </tr>
 </table>
@@ -337,7 +308,7 @@ docker-compose up
 <br/>
 
 <p align="center">
-  Built with curiosity &nbsp;·&nbsp; runs on your machine &nbsp;·&nbsp; owned by you
+  Built with curiosity &nbsp;·&nbsp; Oracle-grounded retrieval &nbsp;·&nbsp; owned by you
   <br/><br/>
   <a href="https://www.reddit.com/user/akhilpanja/">Reddit</a>
   &nbsp;·&nbsp;
@@ -345,7 +316,7 @@ docker-compose up
   &nbsp;·&nbsp;
   <a href="https://github.com/SaiAkhil066/CORTEX-AI-SUPER-RAG/pulls">Pull Requests</a>
   <br/><br/>
-  <sub><i>The future of retrieval-augmented AI is local — no internet required.</i></sub>
+  <sub><i>Keep embeddings beside the governed data and generation on infrastructure you control.</i></sub>
 </p>
 
 ---

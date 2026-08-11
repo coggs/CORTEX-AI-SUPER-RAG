@@ -1,12 +1,10 @@
 import streamlit as st
 import requests
 import json
-import os
-from dotenv import load_dotenv, find_dotenv
 from utils.retriever_pipeline import retrieve_documents
-from utils.doc_handler import process_documents, reset_documents
-from utils.advanced_rag import cosine_similarity
-from langchain_ollama import OllamaEmbeddings
+from utils.doc_handler import process_documents, refresh_corpus
+from utils.config import get_settings
+from utils.oracle_store import OracleRagStore
 
 try:
     import torch
@@ -23,8 +21,6 @@ except Exception:
     CrossEncoder = None
     _torch_available = False
 
-load_dotenv(find_dotenv())
-
 st.set_page_config(
     page_title="Cortex RAG",
     page_icon="🧠",
@@ -32,11 +28,17 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_API_URL", "http://localhost:11434")
-OLLAMA_API_URL = f"{OLLAMA_BASE_URL}/api/generate"
-DEFAULT_MODEL   = os.getenv("MODEL", "llama3.1:8b")
-EMBEDDINGS_MODEL    = os.getenv("EMBEDDINGS_MODEL", "nomic-embed-text:latest")
-CROSS_ENCODER_MODEL = os.getenv("CROSS_ENCODER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+try:
+    SETTINGS = get_settings()
+except (RuntimeError, ValueError) as exc:
+    st.error(f"Configuration error: {exc}")
+    st.info("Copy .env.example to .env and provide the local database secrets")
+    st.stop()
+
+OLLAMA_BASE_URL = SETTINGS.ollama_base_url
+OLLAMA_API_URL = SETTINGS.ollama_generate_url
+DEFAULT_MODEL = SETTINGS.ollama_model
+CROSS_ENCODER_MODEL = SETTINGS.cross_encoder_model
 
 
 @st.cache_resource(show_spinner=False)
@@ -51,12 +53,8 @@ def load_reranker():
 
 
 @st.cache_resource(show_spinner=False)
-def load_cache_embeddings():
-    """Lightweight embeddings client used only for semantic caching."""
-    try:
-        return OllamaEmbeddings(model=EMBEDDINGS_MODEL, base_url=OLLAMA_BASE_URL)
-    except Exception:
-        return None
+def load_oracle_store():
+    return OracleRagStore(SETTINGS)
 
 
 @st.cache_data(show_spinner=False, ttl=30)
@@ -323,6 +321,8 @@ defaults = {
     "retrieval_pipeline": None,
     "rag_enabled": True,
     "documents_loaded": False,
+    "corpus_document_count": 0,
+    "corpus_chunk_count": 0,
     "processing": False,
     "enable_hyde": True,
     "enable_reranking": True,
@@ -333,17 +333,31 @@ defaults = {
     "enable_crag": False,
     "enable_cache": False,
     "cache_threshold": 0.92,
-    "semantic_cache": [],
+    "semantic_cache_count": 0,
     "temperature": 0.3,
     "max_contexts": 3,
     "suggested_questions": [],
     "last_sources": [],
+    "uploaded_document_ids": [],
 }
 for k, v in defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
 reranker = load_reranker()
+try:
+    oracle_store = load_oracle_store()
+    oracle_health = oracle_store.health_check()
+except Exception as exc:
+    st.error(f"Autonomous AI Database connection failed: {exc}")
+    st.stop()
+
+if st.session_state.retrieval_pipeline is None:
+    try:
+        refresh_corpus(reranker, oracle_store)
+    except Exception as exc:
+        st.error(f"Could not initialise the Oracle document corpus: {exc}")
+        st.stop()
 
 
 # ─── Sidebar ─────────────────────────────────────────────────────────────────
@@ -371,6 +385,13 @@ with st.sidebar:
         st.markdown('<span class="status-badge status-err"><span class="dot"></span>Ollama offline</span>', unsafe_allow_html=True)
         st.error("Start Ollama with: `ollama serve`")
 
+    if oracle_health["embedding_dimensions"] == 384:
+        st.markdown(
+            '<span class="status-badge status-ok"><span class="dot"></span>'
+            'Autonomous AI Database connected</span>',
+            unsafe_allow_html=True,
+        )
+
     st.markdown("---")
     st.markdown("### 🧠 Model")
     available_models = get_ollama_models()
@@ -380,33 +401,40 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 📁 Documents")
     if st.session_state.documents_loaded:
-        st.success("Documents loaded ✓")
-        if st.button("🔄 Reset Documents", use_container_width=True):
-            reset_documents()
-            st.rerun()
+        st.success(
+            f"{st.session_state.corpus_document_count} documents · "
+            f"{st.session_state.corpus_chunk_count} chunks ✓"
+        )
     else:
-        st.session_state.enable_contextual = st.checkbox(
-            "Contextual Retrieval ✨",
-            value=st.session_state.enable_contextual,
-            help="Prepend an LLM-generated context sentence to each chunk before indexing. "
-                 "Much better retrieval, but slower at upload time."
-        )
-        uploaded_files = st.file_uploader(
-            "Upload PDF / DOCX / TXT",
-            type=["pdf", "docx", "txt"],
-            accept_multiple_files=True,
-            label_visibility="collapsed"
-        )
-        if uploaded_files and not st.session_state.documents_loaded:
-            with st.spinner("Processing documents…"):
-                process_documents(
-                    uploaded_files, reranker, EMBEDDINGS_MODEL, OLLAMA_BASE_URL,
-                    llm_model=selected_model,
-                    enable_contextual=st.session_state.enable_contextual,
-                )
-                if st.session_state.documents_loaded:
-                    st.success("Documents ready!")
-                    st.rerun()
+        st.info("No READY documents are currently visible in Oracle")
+
+    if st.button("🔄 Refresh Database Corpus", use_container_width=True):
+        refresh_corpus(reranker, oracle_store)
+        st.rerun()
+
+    st.session_state.enable_contextual = st.checkbox(
+        "Contextual Retrieval ✨",
+        value=False,
+        disabled=True,
+        help="Deferred in phase 1 because trigger ingestion chunks and embeds atomically"
+    )
+    uploaded_files = st.file_uploader(
+        "Add PDF / DOCX / TXT / MD",
+        type=["pdf", "docx", "txt", "md"],
+        accept_multiple_files=True,
+        label_visibility="collapsed"
+    )
+    if uploaded_files and st.button("Add to Database Corpus", use_container_width=True):
+        with st.spinner("Processing documents…"):
+            process_documents(
+                uploaded_files,
+                reranker,
+                oracle_store,
+                enable_contextual=st.session_state.enable_contextual,
+            )
+            if st.session_state.documents_loaded:
+                st.success("Database corpus ready!")
+                st.rerun()
 
     st.markdown("---")
     st.markdown("### ⚙️ RAG Settings")
@@ -436,12 +464,12 @@ with st.sidebar:
     st.session_state.max_contexts    = st.slider("Max Contexts", 1, 6, st.session_state.max_contexts)
 
     st.markdown("---")
-    if st.session_state.enable_cache and st.session_state.semantic_cache:
-        st.caption(f"⚡ {len(st.session_state.semantic_cache)} answers cached")
+    if st.session_state.enable_cache and st.session_state.semantic_cache_count:
+        st.caption(f"⚡ {st.session_state.semantic_cache_count} answers cached this session")
     if st.button("🗑️ Clear Chat", use_container_width=True):
         st.session_state.messages = []
         st.session_state.last_sources = []
-        st.session_state.semantic_cache = []
+        st.session_state.semantic_cache_count = 0
         st.rerun()
 
     st.markdown("""
@@ -495,7 +523,7 @@ st.markdown('<div class="brand-kicker">AGENTIC RETRIEVAL ENGINE · 2026</div>', 
 st.markdown('<div class="brand-tag">RAG that thinks before it answers.</div>', unsafe_allow_html=True)
 
 if st.session_state.documents_loaded and st.session_state.rag_enabled:
-    chips = ["🔍 BM25+FAISS"]
+    chips = ["🔍 Oracle Text+Vector"]
     if st.session_state.enable_fusion:     chips.append("🔀 RAG-Fusion")
     if st.session_state.enable_graph_rag:  chips.append("🕸️ GraphRAG")
     if st.session_state.enable_reranking:  chips.append("⚡ Reranked")
@@ -541,7 +569,11 @@ def generate_response(prompt_text: str, model: str):
     # ── RAG retrieval ──
     context = ""
     sources = []
-    if st.session_state.rag_enabled and st.session_state.retrieval_pipeline:
+    if (
+        st.session_state.rag_enabled
+        and st.session_state.documents_loaded
+        and st.session_state.retrieval_pipeline
+    ):
         try:
             docs    = retrieve_documents(prompt_text, OLLAMA_API_URL, model, chat_history)
             sources = [doc.page_content for doc in docs]
@@ -549,7 +581,7 @@ def generate_response(prompt_text: str, model: str):
         except Exception as e:
             st.warning(f"Retrieval error: {e}")
     elif st.session_state.rag_enabled:
-        st.info("Upload documents in the sidebar to enable RAG retrieval.")
+        st.info("No READY documents are currently available in the Oracle corpus")
 
     # ── CRAG relevance feedback ──
     crag = st.session_state.get("_crag_status")
@@ -702,35 +734,29 @@ def generate_response(prompt_text: str, model: str):
 # ─── Semantic cache lookup ────────────────────────────────────────────────────
 def check_semantic_cache(query: str):
     """Return a cached entry if a semantically similar question was asked before."""
-    if not st.session_state.enable_cache or not st.session_state.semantic_cache:
-        return None
-    emb_client = load_cache_embeddings()
-    if emb_client is None:
+    if not st.session_state.enable_cache:
         return None
     try:
-        q_emb = emb_client.embed_query(query)
-    except Exception:
+        generation_context = f"{selected_model}|temperature={st.session_state.temperature:.2f}"
+        return oracle_store.lookup_cache(
+            query, st.session_state.cache_threshold, generation_context
+        )
+    except Exception as exc:
+        st.warning(f"Semantic cache lookup unavailable: {exc}")
         return None
-    best, best_sim = None, 0.0
-    for entry in st.session_state.semantic_cache:
-        sim = cosine_similarity(q_emb, entry["emb"])
-        if sim > best_sim:
-            best, best_sim = entry, sim
-    if best and best_sim >= st.session_state.cache_threshold:
-        return {**best, "similarity": best_sim, "query_emb": q_emb}
-    return {"query_emb": q_emb} if st.session_state.enable_cache else None
 
 
-def store_in_cache(query_emb, query, answer, thinking, sources):
-    if not st.session_state.enable_cache or query_emb is None:
+def store_in_cache(query, answer, thinking, sources):
+    if not st.session_state.enable_cache:
         return
-    st.session_state.semantic_cache.append({
-        "emb": query_emb, "query": query, "answer": answer,
-        "thinking": thinking, "sources": sources,
-    })
-    # Keep the cache bounded
-    if len(st.session_state.semantic_cache) > 50:
-        st.session_state.semantic_cache.pop(0)
+    try:
+        generation_context = f"{selected_model}|temperature={st.session_state.temperature:.2f}"
+        oracle_store.store_cache(
+            query, answer, thinking, sources, generation_context
+        )
+        st.session_state.semantic_cache_count += 1
+    except Exception as exc:
+        st.warning(f"Semantic cache write unavailable: {exc}")
 
 
 # ─── Chat input ───────────────────────────────────────────────────────────────
@@ -743,9 +769,8 @@ if prompt:
         st.markdown(prompt)
 
     cache_hit = check_semantic_cache(prompt)
-    query_emb = cache_hit.get("query_emb") if cache_hit else None
 
-    if cache_hit and "answer" in cache_hit:
+    if cache_hit:
         # ⚡ Serve from semantic cache
         with st.chat_message("assistant"):
             st.markdown(
@@ -767,7 +792,7 @@ if prompt:
         with st.chat_message("assistant"):
             thinking, answer, sources = generate_response(prompt, selected_model)
 
-        store_in_cache(query_emb, prompt, answer, thinking, sources)
+        store_in_cache(prompt, answer, thinking, sources)
         st.session_state.messages.append({
             "role":    "assistant",
             "content": answer,

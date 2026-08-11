@@ -11,6 +11,9 @@ build/
 venv/
 .venv/
 env/
+.env
+.env.*
+!.env.example
 
 # IDEs
 .vscode/
@@ -29,3 +32,4 @@ faiss_index/
 *.log
 uploads/
 tmp/
+temp/

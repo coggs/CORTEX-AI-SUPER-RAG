@@ -7,3 +7,7 @@ font = "sans serif"
 
 [server]
 headless = true
+maxUploadSize = 15
+# Transformers exposes lazy optional vision modules that Streamlit's automatic
+# source watcher imports while inspecting __path__. The RAG app is text-only.
+fileWatcherType = "none"
